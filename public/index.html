@@ -1,0 +1,395 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Smart Event Bus</title>
+
+<style>
+* { box-sizing: border-box; }
+body {
+  font-family: Arial, sans-serif;
+  background: #f1f5f9;
+  margin: 0;
+  color: #172033;
+}
+header {
+  background: #10234b;
+  color: white;
+  padding: 25px;
+  text-align: center;
+}
+main {
+  max-width: 1100px;
+  margin: auto;
+  padding: 20px;
+}
+section {
+  background: white;
+  padding: 20px;
+  margin-bottom: 20px;
+  border-radius: 12px;
+  box-shadow: 0 3px 12px #00000010;
+}
+input {
+  width: 100%;
+  padding: 12px;
+  margin: 6px 0;
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+}
+button {
+  background: #2563eb;
+  color: white;
+  border: none;
+  padding: 12px 18px;
+  margin: 5px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+button:hover { background: #1d4ed8; }
+button:disabled { opacity: .5; cursor: default; }
+.cancel { background: #dc2626; }
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit,minmax(250px,1fr));
+  gap: 15px;
+}
+.item {
+  border: 1px solid #ddd;
+  padding: 15px;
+  border-radius: 10px;
+}
+#message {
+  position: sticky;
+  top: 0;
+  background: #dbeafe;
+  padding: 12px;
+  margin-bottom: 15px;
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+}
+</style>
+</head>
+
+<body>
+
+<header>
+  <h1>Smart Event Bus</h1>
+  <p>Reserve. Confirm. Travel.</p>
+  <span id="welcome">Guest</span>
+</header>
+
+<main>
+
+<div id="message">Welcome to Smart Event Bus</div>
+
+<div class="grid">
+<section>
+<h2>Register</h2>
+<input id="rname" placeholder="Full name">
+<input id="remail" type="email" placeholder="Email">
+<input id="rpassword" type="password" placeholder="Password (minimum 8 characters)">
+<button onclick="register()">Register</button>
+</section>
+
+<section>
+<h2>Login</h2>
+<input id="lemail" type="email" placeholder="Email">
+<input id="lpassword" type="password" placeholder="Password">
+<button onclick="login()">Login</button>
+<button class="cancel" onclick="logout()">Logout</button>
+</section>
+</div>
+
+<section>
+<h2>Create Bus Event</h2>
+<input id="ename" placeholder="Bus or event name">
+<input id="source" placeholder="Starting location">
+<input id="destination" placeholder="Destination">
+<input id="capacity" type="number" min="1" placeholder="Total seats">
+<label for="departure">Departure time</label>
+<input id="departure" type="datetime-local">
+<button onclick="createEvent()">Create Event</button>
+</section>
+
+<section>
+<h2>Available Bus Events</h2>
+<button onclick="loadEvents()">Refresh Availability</button>
+<div id="events" class="grid"></div>
+</section>
+
+<section>
+<h2>Temporary Reservations</h2>
+<p>Confirm your reservation before the timer expires.</p>
+<div id="holds"></div>
+</section>
+
+<section>
+<h2>My Bookings</h2>
+<button onclick="loadBookings()">Refresh Bookings</button>
+<div id="bookings"></div>
+</section>
+
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const val = id => $(id).value.trim();
+
+let token = sessionStorage.getItem("token") || "";
+let holds = [];
+let busy = false;
+
+function message(text) {
+  $("message").textContent = text;
+}
+
+async function api(path, method = "GET", data) {
+  const response = await fetch("/api" + path, {
+    method,
+    headers: {
+      "Content-Type": "application/json",
+      "Authorization": "Bearer " + token
+    },
+    body: data ? JSON.stringify(data) : undefined
+  });
+
+  const result = await response.json();
+
+  if (!response.ok)
+    throw new Error(result.error || "Request failed");
+
+  return result;
+}
+
+async function run(fn) {
+  try {
+    await fn();
+  } catch (error) {
+    message(error.message);
+  }
+}
+
+function card(parent, title, lines) {
+  const box = document.createElement("div");
+  box.className = "item";
+
+  const heading = document.createElement("h3");
+  heading.textContent = title;
+  box.appendChild(heading);
+
+  lines.forEach(line => {
+    const p = document.createElement("p");
+    p.textContent = line;
+    box.appendChild(p);
+  });
+
+  parent.appendChild(box);
+  return box;
+}
+
+function button(parent, label, action, cancel = false) {
+  const b = document.createElement("button");
+  b.textContent = label;
+  if (cancel) b.className = "cancel";
+  b.onclick = action;
+  parent.appendChild(b);
+  return b;
+}
+
+function register() {
+  run(async () => {
+    await api("/register", "POST", {
+      name: val("rname"),
+      email: val("remail"),
+      password: $("rpassword").value
+    });
+    message("Registration successful. Please login.");
+  });
+}
+
+function login() {
+  run(async () => {
+    const result = await api("/login", "POST", {
+      email: val("lemail"),
+      password: $("lpassword").value
+    });
+
+    token = result.token;
+    holds = [];
+    sessionStorage.setItem("token", token);
+    sessionStorage.setItem("name", result.name);
+    $("welcome").textContent = "Welcome, " + result.name;
+    message("Login successful");
+    renderHolds();
+    loadBookings();
+  });
+}
+
+function logout() {
+  token = "";
+  holds = [];
+  sessionStorage.clear();
+  $("welcome").textContent = "Guest";
+  $("bookings").replaceChildren();
+  renderHolds();
+  message("Logged out");
+}
+
+function createEvent() {
+  run(async () => {
+    if (!val("departure"))
+      throw new Error("Select departure time");
+
+    await api("/events", "POST", {
+      name: val("ename"),
+      source: val("source"),
+      destination: val("destination"),
+      capacity: Number(val("capacity")),
+      departure_time: new Date(val("departure")).toISOString()
+    });
+
+    message("Bus event created successfully");
+    loadEvents();
+  });
+}
+
+function loadEvents() {
+  run(async () => {
+    const events = await api("/events");
+    $("events").replaceChildren();
+
+    events.forEach(e => {
+      const box = card($("events"), e.name, [
+        e.source + " to " + e.destination,
+        "Departure: " + new Date(e.departure_time).toLocaleString(),
+        "Total seats: " + e.capacity,
+        "Available seats: " + e.available
+      ]);
+
+      const b = button(box, "Reserve Seat", () => reserve(e.id));
+      b.disabled = Number(e.available) < 1;
+    });
+  });
+}
+
+function reserve(eventId) {
+  run(async () => {
+    if (busy) return;
+    busy = true;
+
+    try {
+      const hold = await api("/holds", "POST", {
+        event_id: eventId,
+        quantity: 1
+      });
+
+      hold.key = crypto.randomUUID();
+      holds.push(hold);
+      message("Seat reserved. Confirm before expiry.");
+      renderHolds();
+      loadEvents();
+    } finally {
+      busy = false;
+    }
+  });
+}
+
+function renderHolds() {
+  $("holds").replaceChildren();
+
+  holds.forEach(h => {
+    const remaining = Math.max(0,
+      Math.ceil((new Date(h.expires_at) - Date.now()) / 1000)
+    );
+
+    const box = card($("holds"), "Seat Reservation", [
+      "Hold ID: " + h.id,
+      "Seats: " + h.quantity,
+      remaining ? "Time remaining: " + remaining + " seconds"
+                : "Reservation expired"
+    ]);
+
+    const b = button(box, "Confirm Booking", () => confirmHold(h));
+    b.disabled = remaining === 0 || busy;
+
+    button(box, "Cancel", () => cancelHold(h), true);
+  });
+}
+
+function confirmHold(h) {
+  run(async () => {
+    if (busy) return;
+    busy = true;
+
+    try {
+      await api("/bookings/confirm", "POST", {
+        hold_id: h.id,
+        idempotency_key: h.key
+      });
+
+      holds = holds.filter(x => x.id !== h.id);
+      message("Booking confirmed successfully");
+      loadEvents();
+      loadBookings();
+    } finally {
+      busy = false;
+      renderHolds();
+    }
+  });
+}
+
+function cancelHold(h) {
+  run(async () => {
+    await api("/holds/" + h.id, "DELETE");
+    holds = holds.filter(x => x.id !== h.id);
+    renderHolds();
+    loadEvents();
+    message("Reservation cancelled");
+  });
+}
+
+function loadBookings() {
+  if (!token) return;
+
+  run(async () => {
+    const bookings = await api("/bookings/mine");
+    $("bookings").replaceChildren();
+
+    bookings.forEach(b => {
+      const box = card($("bookings"), b.name, [
+        b.source + " to " + b.destination,
+        "Booking ID: " + b.id,
+        "Seats: " + b.quantity,
+        "Status: " + b.status
+      ]);
+
+      if (b.status === "CONFIRMED") {
+        button(box, "Cancel Booking", () => {
+          run(async () => {
+            await api("/bookings/" + b.id, "DELETE");
+            message("Booking cancelled");
+            loadBookings();
+            loadEvents();
+          });
+        }, true);
+      }
+    });
+  });
+}
+
+if (token) {
+  $("welcome").textContent =
+    "Welcome, " + sessionStorage.getItem("name");
+  loadBookings();
+}
+
+loadEvents();
+setInterval(renderHolds, 1000);
+setInterval(loadEvents, 10000);
+</script>
+
+</body>
+</html>
