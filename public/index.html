@@ -111,7 +111,7 @@ button:disabled { opacity: .5; cursor: default; }
 <input id="capacity" type="number" min="1" placeholder="Total seats">
 <label for="departure">Departure time</label>
 <input id="departure" type="datetime-local">
-<button onclick="createEvent()">Create Event</button>
+<button onclick="createBusEvent()">Create Event</button>
 </section>
 
 <section>
@@ -238,7 +238,7 @@ function logout() {
   message("Logged out");
 }
 
-function createEvent() {
+function createBusEvent() {
   run(async () => {
     if (!val("departure"))
       throw new Error("Select departure time");
